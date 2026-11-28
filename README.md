@@ -9,7 +9,7 @@ USE_RAZORPAY=0 python -m unittest -v
 USE_RAZORPAY=0 python backend_prod_ready.py
 ```
 
-Serve the public HTML and CSS separately. Do not expose the project directory as a static root: it also contains backend configuration and archived certificates. The local API listens on 127.0.0.1:5000. The tests generate a PDF in a temporary directory with fictitious data. Demo mode sends no email. Live transactions, duplicate payment handling and certificate access controls require a separate review before deployment.
+Open http://127.0.0.1:5000/site/ to use the donation demo. The Flask server serves only the listed public pages and assets. The local API listens on 127.0.0.1:5000. The tests generate a PDF in a temporary directory with fictitious data. Demo mode sends no email. Live transactions, duplicate payment handling and certificate access controls require a separate review before deployment.
 
 ## Implementation flow
 

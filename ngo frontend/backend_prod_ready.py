@@ -70,6 +70,16 @@ CERT_DIR.mkdir(exist_ok=True)
 def root():
     return jsonify({"status": "ok", "mode": "razorpay" if USE_RAZORPAY else "dummy"})
 
+PUBLIC_FILES = {"index.html", "about.html", "programs.html", "impact.html", "donate.html",
+                "drive.html", "temp_drive.html", "style.css", "1.jpg"}
+
+@app.get("/site/")
+@app.get("/site/<filename>")
+def site(filename="index.html"):
+    if filename not in PUBLIC_FILES:
+        abort(404)
+    return send_from_directory(BASE_DIR, filename)
+
 def _fake_order(amount_inr):
     order_id = f"order_fake_{uuid.uuid4().hex[:12]}"
     return {"id": order_id, "amount": amount_inr * 100, "currency": "INR", "key": RAZORPAY_KEY_ID, "mode": "dummy"}

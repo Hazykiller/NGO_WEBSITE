@@ -111,7 +111,7 @@
     })();
 
     const statusText = document.getElementById('status-text');
-    const API = "http://127.0.0.1:5000";
+    const API = location.pathname.startsWith("/site/") ? location.origin : "http://127.0.0.1:5000";
 
     function setStatus(msg) {
       statusText.textContent = msg || '';

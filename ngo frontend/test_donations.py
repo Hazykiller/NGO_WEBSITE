@@ -6,6 +6,13 @@ import backend_prod_ready as backend
 
 
 class DonationDemo(unittest.TestCase):
+    def test_public_site(self):
+        client = backend.app.test_client()
+        for path in backend.PUBLIC_FILES:
+            with client.get("/site/" + path) as response:
+                self.assertEqual(response.status_code, 200, path)
+        self.assertEqual(client.get("/site/backend_prod_ready.py").status_code, 404)
+
     def test_invalid_order(self):
         with backend.app.test_client() as client:
             self.assertEqual(client.post("/create_order", json=["x"]).status_code, 400)
