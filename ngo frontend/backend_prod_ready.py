@@ -14,13 +14,11 @@ Environment variables:
 
 import os
 import time
-import hmac
-import json
 import uuid
 import smtplib
 import traceback
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from email.utils import formataddr
 from email.mime.base import MIMEBase
 from email.mime.text import MIMEText
@@ -52,12 +50,13 @@ FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN")
 
 # Try to set up razorpay client if enabled
 if USE_RAZORPAY:
+    if not RAZORPAY_KEY_SECRET or RAZORPAY_KEY_ID == "rzp_test_dummy":
+        raise RuntimeError("Live payment credentials are required")
     try:
         import razorpay
         razorpay_client = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
     except Exception as e:
-        print("Failed to import razorpay library:", e)
-        USE_RAZORPAY = False
+        raise RuntimeError("Live payment initialization failed") from e
 
 # Flask app
 app = Flask(__name__)
@@ -71,13 +70,25 @@ CERT_DIR.mkdir(exist_ok=True)
 def root():
     return jsonify({"status": "ok", "mode": "razorpay" if USE_RAZORPAY else "dummy"})
 
+PUBLIC_FILES = {"index.html", "about.html", "programs.html", "impact.html", "donate.html",
+                "drive.html", "temp_drive.html", "style.css", "1.jpg"}
+
+@app.get("/site/")
+@app.get("/site/<filename>")
+def site(filename="index.html"):
+    if filename not in PUBLIC_FILES:
+        abort(404)
+    return send_from_directory(BASE_DIR, filename)
+
 def _fake_order(amount_inr):
     order_id = f"order_fake_{uuid.uuid4().hex[:12]}"
     return {"id": order_id, "amount": amount_inr * 100, "currency": "INR", "key": RAZORPAY_KEY_ID, "mode": "dummy"}
 
 @app.route("/create_order", methods=["POST"])
 def create_order():
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected a JSON object"}), 400
     # We accept name/email/phone but they are not required to create the order in dummy mode
     try:
         amount = int(data.get("amount", 0))
@@ -109,44 +120,28 @@ def create_order():
         # Dummy order
         return jsonify(_fake_order(amount))
 
-def verify_signature(payload_dict):
-    """
-    For Razorpay mode, verify signature with Razorpay SDK.
-    For Dummy mode, we accept if:
-      - payload contains simulate: true, OR
-      - razorpay_signature equals "sim_signature".
-    We still require razorpay_order_id, razorpay_payment_id, razorpay_signature fields to exist.
-    """
-    try:
-        razorpay_order_id = payload_dict.get("razorpay_order_id")
-        razorpay_payment_id = payload_dict.get("razorpay_payment_id")
-        razorpay_signature = payload_dict.get("razorpay_signature")
-        if not (razorpay_order_id and razorpay_payment_id and razorpay_signature):
-            return False, "Missing fields"
+def verify_signature(payload):
+    """Verify the provider signature or the explicit local simulation marker."""
+    required = ("razorpay_order_id", "razorpay_payment_id", "razorpay_signature")
+    if not all(payload.get(field) for field in required):
+        return False, "Missing fields"
+    if not USE_RAZORPAY:
+        if payload.get("simulate") is True or payload["razorpay_signature"] == "sim_signature":
+            return True, None
+        return False, "Dummy mode requires simulate:true or sim_signature"
 
-        if USE_RAZORPAY:
-            try:
-                razorpay_client.utility.verify_payment_signature({
-                    "razorpay_order_id": razorpay_order_id,
-                    "razorpay_payment_id": razorpay_payment_id,
-                    "razorpay_signature": razorpay_signature
-                })
-                return True, None
-            except Exception as e:
-                return False, str(e)
-        else:
-            # Dummy mode
-            if payload_dict.get("simulate") is True:
-                return True, None
-            if razorpay_signature == "sim_signature":
-                return True, None
-            return False, "Dummy mode requires simulate:true or sim_signature"
-    except Exception as e:
-        return False, str(e)
+    try:
+        razorpay_client.utility.verify_payment_signature({key: payload[key] for key in required})
+    except Exception:
+        return False, "Invalid payment signature"
+    return True, None
+
 
 @app.route("/verify_payment", methods=["POST"])
 def verify_payment():
-    payload = request.get_json() or {}
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected a JSON object"}), 400
     ok, err = verify_signature(payload)
     if not ok:
         return jsonify({"error": "Signature verification failed", "details": err}), 400
@@ -155,7 +150,19 @@ def verify_payment():
     try:
         donor_name = payload.get("name", "Donor")
         donor_email = payload.get("email")
-        amount = int(payload.get("amount", 0))
+        if USE_RAZORPAY:
+            payment = razorpay_client.payment.fetch(payload["razorpay_payment_id"])
+            if (payment.get("order_id") != payload["razorpay_order_id"]
+                    or payment.get("status") != "captured" or payment.get("currency") != "INR"):
+                return jsonify({"error": "Captured INR payment required"}), 400
+            amount = payment["amount"] / 100
+        else:
+            try:
+                amount = int(payload.get("amount", 0))
+            except (TypeError, ValueError):
+                return jsonify({"error": "Invalid demo amount"}), 400
+            if amount <= 0:
+                return jsonify({"error": "Demo amount must be positive"}), 400
         order_id = payload.get("razorpay_order_id", payload.get("order_id", f"order_{int(time.time())}"))
 
         # Generate PDF certificate
@@ -165,7 +172,7 @@ def verify_payment():
         # Email with attachment
         email_sent = False
         email_err = None
-        if donor_email and SMTP_HOST and SMTP_USER and SMTP_PASS:
+        if USE_RAZORPAY and donor_email and SMTP_HOST and SMTP_USER and SMTP_PASS:
             try:
                 subject = "Thank you for your donation — Pratibha Charitable Trust"
                 body = (
@@ -211,9 +218,8 @@ def generate_certificate(name, amount, order_id) -> str:
     """
     Creates a clean A4 certificate PDF and returns the filename.
     """
-    now = datetime.utcnow().strftime("%Y-%m-%d")
-    safe_order = order_id.replace("/", "_")
-    filename = f"certificate_{safe_order}_{int(time.time())}.pdf"
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    filename = f"certificate_{uuid.uuid4().hex}.pdf"
     path = CERT_DIR / filename
 
     c = canvas.Canvas(str(path), pagesize=A4)
@@ -284,4 +290,4 @@ def send_email_with_attachment(to_email, subject, body, attachment_path):
 
 if __name__ == "__main__":
     # Don’t expose in prod; use gunicorn/uvicorn and proper CORS
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    app.run(host="127.0.0.1", port=5000)
