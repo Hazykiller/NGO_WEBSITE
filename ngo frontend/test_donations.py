@@ -1,8 +1,24 @@
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 from unittest.mock import patch
 import backend_prod_ready as backend
+
+
+class SiteLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = set()
+
+    def handle_starttag(self, tag, attrs):
+        for key, value in attrs:
+            if key not in {"href", "src"} or not value or value.startswith("#"):
+                continue
+            url = urlsplit(value)
+            if not url.scheme and not url.netloc and url.path:
+                self.links.add(value)
 
 
 class DonationDemo(unittest.TestCase):
@@ -12,6 +28,21 @@ class DonationDemo(unittest.TestCase):
             with client.get("/site/" + path) as response:
                 self.assertEqual(response.status_code, 200, path)
         self.assertEqual(client.get("/site/backend_prod_ready.py").status_code, 404)
+
+    def test_public_pages_have_no_broken_local_links(self):
+        with backend.app.test_client() as client:
+            for filename in sorted(backend.PUBLIC_FILES):
+                if not filename.endswith(".html"):
+                    continue
+                page = "/site/" + filename
+                parser = SiteLinks()
+                with client.get(page) as response:
+                    self.assertEqual(response.status_code, 200, page)
+                    parser.feed(response.get_data(as_text=True))
+                for link in sorted(parser.links):
+                    with self.subTest(page=page, link=link):
+                        with client.get(urljoin(page, link)) as response:
+                            self.assertEqual(response.status_code, 200)
 
     def test_invalid_order(self):
         with backend.app.test_client() as client:
